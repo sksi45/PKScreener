@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install 'yfinance>=0.2.65,<2' 'pandas>=2.2,<3' tabulate
@@ -138,6 +138,19 @@ jobs:
               tickers=[s+'.NS' for s in symbols]
               data=yf.download(tickers,period='3mo',interval='1d',group_by='ticker',
                                threads=3,progress=False,auto_adjust=False,multi_level_index=True)
+              print('Requested',today,'download',data.shape,'last dates',data.index[-4:])
+              if data.empty:
+                  raise RuntimeError('No market data returned')
+              requested=today
+              data=data.loc[:str(today)]
+              valid=data.xs('Volume',level=1,axis=1).gt(0).sum(axis=1)
+              print('Positive volume counts',valid.tail())
+              if valid.empty:
+                  raise RuntimeError('No completed session')
+              today=valid.index[-1].date()
+              warning='' if today==requested else f'Older data only: requested {requested}, received {today}. Check holidays or feed delays.'
+              if warning:
+                  print('::warning::'+warning)
               rows=[]
               missing=[]
               for t in tickers:
@@ -149,14 +162,17 @@ jobs:
                       rows.append(dict(stock=t,**r,fresh=i==0 and r['signal'] and not found[1]['signal']))
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
                   print(f'# NSE trial · {today} IST\n\nCoverage {len(symbols)-len(missing)}/{len(symbols)}. Yahoo Finance daily bars. Raw closes.\n',file=f)
+                  if warning:
+                      print('**'+warning+'**\\n',file=f)
                   if missing:
                       print('Missing or stale: '+', '.join(missing)+'\n',file=f)
                   if len(missing)>6:
                       raise RuntimeError('Insufficient same-day coverage. Check for holiday, early run or data failure.')
                   df=pd.DataFrame(rows).sort_values(['session','fresh','signal','volume_x'],ascending=False)
+                  print(df.loc[df.signal,['session','stock','volume_x','fresh','breakout','next_close_pct']].to_string(index=False))
                   df.to_csv('trial.csv',index=False)
                   print('Positive close change and volume ≥1.5× prior seven-session mean. Breakout flags a close above the previous 20 highs. Fresh means absent last session.\n',file=f)
-                  for title,mask in [('Today',df.session==str(today)),('Previous session reconstructed with next close change (%)',df.session!=str(today))]:
+                  for title,mask in [('Session '+str(today),df.session==str(today)),('Previous session reconstructed with next close change (%)',df.session!=str(today))]:
                       sub=df[mask & df.signal]
                       print('## '+title+'\n',file=f)
                       print(sub.to_markdown(index=False) if len(sub) else 'No matches.',file=f)
@@ -164,7 +180,7 @@ jobs:
                   print('## Full watchlist\n',df[df.session==str(today)].to_markdown(index=False),file=f)
           if __name__=='__main__':
               main()
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: nse-trial-${{ github.run_id }}
           path: trial.csv

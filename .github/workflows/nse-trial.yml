@@ -181,10 +181,12 @@ jobs:
                           row=h.iloc[-1]
                           c,v,hi=row.Close,row.Volume,row.High
                           if pd.isna(c) and meta.get('regularMarketTime'):
-                              ts=dt.datetime.fromtimestamp(meta['regularMarketTime'],ZoneInfo('Asia/Kolkata'))
+                              raw=meta['regularMarketTime']
+                              zone=ZoneInfo('Asia/Kolkata')
+                              ts=raw.astimezone(zone) if isinstance(raw,dt.datetime) else dt.datetime.fromtimestamp(raw,zone)
                               if ts.date()==requested and ts.time()>=dt.time(15,30):
                                   c=meta.get('regularMarketPrice')
-                          if c and 0<c<=hi and v>0: return t,c,v,hi
+                          if c and 0<row.Low<=c<=hi and v>0: return t,c,v,hi
                       except Exception as err:
                           print('Fetch error',t,str(err)[:100])
                   with ThreadPoolExecutor(4) as pool:

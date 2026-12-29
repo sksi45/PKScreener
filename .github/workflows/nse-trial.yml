@@ -138,7 +138,7 @@ jobs:
                       today-=dt.timedelta(days=1)
               tickers=[s+'.NS' for s in symbols]
               data=yf.download(list(tickers),period='3mo',interval='1d',group_by='ticker',
-                               threads=3,progress=False,auto_adjust=False,multi_level_index=True)
+                               threads=False,progress=False,auto_adjust=False,multi_level_index=True)
               print('Requested',today,'download',data.shape,'last dates',data.index[-4:])
               if data.empty:
                   raise RuntimeError('No market data returned')
@@ -189,7 +189,7 @@ jobs:
                           if c and 0<row.Low<=c<=hi and v>0: return t,c,v,hi
                       except Exception as err:
                           print('Fetch error',t,str(err)[:100])
-                  with ThreadPoolExecutor(4) as pool:
+                  with ThreadPoolExecutor(2) as pool:
                       for result in pool.map(fetch,tickers):
                           if result:
                               t,c,v,hi=result

@@ -112,7 +112,7 @@ jobs:
               d = df.dropna(subset=['Close','Volume','High']).sort_index(ascending=False)
               d = d[~d.index.duplicated()].rename(columns={'Volume':'volume'})
               if len(d)<22 or d.index[0].date()!=today or d.volume.iloc[0]<=0:
-                  print("Rejected frame",df.shape,d.shape,d.tail(1),d.head(1))
+                  print("Rejected incomplete frame",df.shape,d.shape)
                   return []
               out=[]
               for i in range(2):
@@ -148,14 +148,35 @@ jobs:
               print('Positive volume counts',valid.tail())
               if valid.empty:
                   raise RuntimeError('No completed session')
-              today=valid.index[-1].date()
+              import io, zipfile, requests
+              complete=lambda: ((data.xs('Volume',level=1,axis=1)>0) & data.xs('Close',level=1,axis=1).notna() & data.xs('High',level=1,axis=1).notna()).sum(axis=1)
+              if requested.weekday()<5 and (valid.index[-1].date()!=requested or complete().iloc[-1]<len(symbols)):
+                  print('Latest feed sample',data['RELIANCE.NS'].tail(2))
+                  try:
+                      url=f'https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{requested:%Y%m%d}_F_0000.csv.zip'
+                      response=requests.get(url,timeout=25)
+                      response.raise_for_status()
+                      with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                          bars=pd.read_csv(z.open(z.namelist()[0]),low_memory=False)
+                      bars=bars[(bars.SctySrs=='EQ') & (bars.TradDt==str(requested))].set_index('TckrSymb')
+                      print('NSE EQ records',len(bars))
+                      for symbol in symbols:
+                          if symbol in bars.index:
+                              for field,col in [('Close','ClsPric'),('High','HghPric'),('Volume','TtlTradgVol')]:
+                                  data.loc[pd.Timestamp(requested),(symbol+'.NS',field)]=float(bars.at[symbol,col])
+                  except Exception as error:
+                      print('NSE supplement unavailable:',error)
+              coverage=complete()
+              print('Complete bars',coverage.tail())
+              today=coverage[coverage>=24].index[-1].date()
+              data=data.loc[:str(today)]
               warning='' if today==requested else f'Older data only: requested {requested}, received {today}. Check holidays or feed delays.'
               if warning:
                   print('::warning::'+warning)
               rows=[]
               missing=[]
               print('Feed symbols',data.columns.get_level_values(0).unique().tolist(), 'expected',tickers)
-              frames={str(k).upper():v.droplevel(0,axis=1) for k,v in data.groupby(level=0,axis=1)} 
+              frames={t:data[t] for t in tickers if t in data.columns.get_level_values(0)}
               for t in tickers:
                   found=evaluate(frames[t],today) if t in frames else []
                   if not found:
@@ -164,7 +185,7 @@ jobs:
                   for i,r in enumerate(found):
                       rows.append(dict(stock=t,**r,fresh=i==0 and r['signal'] and not found[1]['signal']))
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-                  print(f'# NSE trial · {today} IST\n\nCoverage {len(symbols)-len(missing)}/{len(symbols)}. Yahoo Finance daily bars. Raw closes.\n',file=f)
+                  print(f'# NSE trial · {today} IST\n\nCoverage {len(symbols)-len(missing)}/{len(symbols)}. Yahoo Finance with NSE bhavcopy supplement when available. Raw closes.\n',file=f)
                   if warning:
                       print('**'+warning+'**\n',file=f)
                   if missing:

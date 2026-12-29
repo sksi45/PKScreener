@@ -154,7 +154,7 @@ jobs:
                   print('Latest feed sample',data['RELIANCE.NS'].tail(2))
                   try:
                       url=f'https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{requested:%Y%m%d}_F_0000.csv.zip'
-                      response=requests.get(url,timeout=25)
+                      response=requests.get(url,timeout=7)
                       response.raise_for_status()
                       with zipfile.ZipFile(io.BytesIO(response.content)) as z:
                           bars=pd.read_csv(z.open(z.namelist()[0]),low_memory=False)
@@ -166,9 +166,38 @@ jobs:
                                   data.loc[pd.Timestamp(requested),(symbol+'.NS',field)]=float(bars.at[symbol,col])
                   except Exception as error:
                       print('NSE supplement unavailable:',error)
+              stamp=pd.Timestamp(requested)
+              if complete().get(stamp,0)<len(tickers):
+                  from concurrent.futures import ThreadPoolExecutor
+                  def fetch(t):
+                      try:
+                          obj=yf.Ticker(t)
+                          h=obj.history(start=str(requested-dt.timedelta(days=10)),end=str(requested+dt.timedelta(days=1)),auto_adjust=False,timeout=8)
+                          h=h[h.index.date==requested]
+                          meta=obj.history_metadata
+                          if t in ['DRREDDY.NS','ITC.NS']:
+                              print('Check',t,h.to_string(),meta.get('regularMarketPrice'),meta.get('regularMarketTime'))
+                          if h.empty: return
+                          row=h.iloc[-1]
+                          c,v,hi=row.Close,row.Volume,row.High
+                          if pd.isna(c) and meta.get('regularMarketTime'):
+                              ts=dt.datetime.fromtimestamp(meta['regularMarketTime'],ZoneInfo('Asia/Kolkata'))
+                              if ts.date()==requested and ts.time()>=dt.time(15,30):
+                                  c=meta.get('regularMarketPrice')
+                          if c and 0<c<=hi and v>0: return t,c,v,hi
+                      except Exception as err:
+                          print('Fetch error',t,str(err)[:100])
+                  with ThreadPoolExecutor(4) as pool:
+                      for result in pool.map(fetch,tickers):
+                          if result:
+                              t,c,v,hi=result
+                              for k,x in [('Close',c),('Volume',v),('High',hi)]:
+                                  data.loc[stamp,(t,k)]=x
               coverage=complete()
               print('Complete bars',coverage.tail())
-              today=coverage[coverage>=24].index[-1].date()
+              if coverage.get(stamp,0)<24:
+                  raise RuntimeError(f'Incomplete market data for {requested}. No previous-day substitution.')
+              today=requested
               data=data.loc[:str(today)]
               warning='' if today==requested else f'Older data only: requested {requested}, received {today}. Check holidays or feed delays.'
               if warning:
@@ -194,6 +223,7 @@ jobs:
                       raise RuntimeError('Insufficient same-day coverage. Check for holiday, early run or data failure.')
                   df=pd.DataFrame(rows).sort_values(['session','fresh','signal','volume_x'],ascending=False)
                   print(df.loc[df.signal,['session','stock','volume_x','fresh','breakout','next_close_pct']].to_string(index=False))
+                  print('Verified rows',df.to_csv(index=False))
                   df.to_csv('trial.csv',index=False)
                   print('Positive close change and volume ≥1.5× prior seven-session mean. Breakout flags a close above the previous 20 highs. Fresh means absent last session.\n',file=f)
                   for title,mask in [('Session '+str(today),df.session==str(today)),('Previous session reconstructed with next close change (%)',df.session!=str(today))]:

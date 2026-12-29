@@ -112,6 +112,7 @@ jobs:
               d = df.dropna(subset=['Close','Volume','High']).sort_index(ascending=False)
               d = d[~d.index.duplicated()].rename(columns={'Volume':'volume'})
               if len(d)<22 or d.index[0].date()!=today or d.volume.iloc[0]<=0:
+                  print("Rejected frame",df.shape,d.shape,d.tail(1),d.head(1))
                   return []
               out=[]
               for i in range(2):
@@ -136,7 +137,7 @@ jobs:
                   while today.weekday()>4:
                       today-=dt.timedelta(days=1)
               tickers=[s+'.NS' for s in symbols]
-              data=yf.download(tickers,period='3mo',interval='1d',group_by='ticker',
+              data=yf.download(list(tickers),period='3mo',interval='1d',group_by='ticker',
                                threads=3,progress=False,auto_adjust=False,multi_level_index=True)
               print('Requested',today,'download',data.shape,'last dates',data.index[-4:])
               if data.empty:
@@ -153,8 +154,10 @@ jobs:
                   print('::warning::'+warning)
               rows=[]
               missing=[]
+              print('Feed symbols',data.columns.get_level_values(0).unique().tolist(), 'expected',tickers)
+              frames={str(k).upper():v.droplevel(0,axis=1) for k,v in data.groupby(level=0,axis=1)} 
               for t in tickers:
-                  found=evaluate(data[t].loc[:str(today)],today) if t in data.columns.levels[0] else []
+                  found=evaluate(frames[t],today) if t in frames else []
                   if not found:
                       missing.append(t)
                       continue
@@ -163,7 +166,7 @@ jobs:
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
                   print(f'# NSE trial · {today} IST\n\nCoverage {len(symbols)-len(missing)}/{len(symbols)}. Yahoo Finance daily bars. Raw closes.\n',file=f)
                   if warning:
-                      print('**'+warning+'**\\n',file=f)
+                      print('**'+warning+'**\n',file=f)
                   if missing:
                       print('Missing or stale: '+', '.join(missing)+'\n',file=f)
                   if len(missing)>6:

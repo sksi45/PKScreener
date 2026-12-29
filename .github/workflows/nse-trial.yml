@@ -1,0 +1,172 @@
+name: NSE volume trial
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 11 * * 1-5'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/nse-trial.yml']
+permissions: {}
+jobs:
+  scan:
+    if: github.repository == 'sksi45/PKScreener'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'yfinance>=0.2.65,<2' 'pandas>=2.2,<3' tabulate
+      - name: Screen completed sessions
+        shell: python
+        run: |
+          import datetime as dt, math, os
+          from zoneinfo import ZoneInfo
+          import pandas as pd
+          import numpy as np
+          
+          # From pkscreener/classes/ScreeningStatistics.py (blob 3dcfa4792200591f0739cf297169c0006c5fbf16)
+          # MIT License
+          # 
+          # Copyright (c) 2023 pkjmesra (PKScreener)
+          # 
+          # Permission is hereby granted, free of charge, to any person obtaining a copy
+          # of this software and associated documentation files (the "Software"), to deal
+          # in the Software without restriction, including without limitation the rights
+          # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+          # copies of the Software, and to permit persons to whom the Software is
+          # furnished to do so, subject to the following conditions:
+          # 
+          # The above copyright notice and this permission notice shall be included in all
+          # copies or substantial portions of the Software.
+          # 
+          # THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+          # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+          # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+          # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+          # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+          # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+          # SOFTWARE.
+          # 
+          class Scanner:
+              def validateVolume(
+                  self, df, screenDict, saveDict, volumeRatio=2.5, minVolume=100
+              ):
+                  if df is None or len(df) == 0:
+                      return False, False
+                  volumeRatioORPercentile = volumeRatio
+                  data = df.copy()
+                  data = data.fillna(0)
+                  data = data.replace([np.inf, -np.inf], 0)
+                  volumes = pd.to_numeric(data["volume"], errors="coerce").fillna(0)
+                  current_volume = float(volumes.iloc[0])
+          
+                  session_volumes = None
+                  if isinstance(data.index, pd.DatetimeIndex) or (
+                      not pd.api.types.is_numeric_dtype(data.index.dtype)
+                      and pd.to_datetime(data.index, errors="coerce").notna().all()
+                  ):
+                      session_dates = pd.to_datetime(data.index, errors="coerce")
+                      session_volumes = pd.Series(
+                          volumes.to_numpy(),
+                          index=session_dates.date
+                      ).groupby(level=0, sort=False).sum()
+                      current_volume = float(session_volumes.iloc[0])
+                      previous_volumes = session_volumes.iloc[1:8]
+                  else:
+                      previous_volumes = volumes.iloc[1:8]
+          
+                  average_volume = float(previous_volumes.mean()) if not previous_volumes.empty else 0
+                  hasMinimumVolume = current_volume >= minVolume or average_volume >= minVolume
+          
+                  if average_volume <= 0:
+                      saveDict["volume"] = 0  # "Unknown"
+                      screenDict["volume"] = 0
+                      return False, hasMinimumVolume
+          
+                  if str(volumeRatioORPercentile).upper().startswith("P"):
+                      percentile = float(volumeRatioORPercentile[1:])/ 100
+                      currentPercentile = data["Volume_Pctile"].iloc[0]
+                      if float(currentPercentile) >= percentile:
+                          saveDict["volume"] = "P"+str(int(currentPercentile)*100)
+                          screenDict["volume"] = "P"+str(int(currentPercentile)*100)
+                          return True, hasMinimumVolume
+                      else:
+                          return False, hasMinimumVolume
+          
+                  ratio = round(current_volume / average_volume, 2)
+                  saveDict["volume"] = ratio
+                  if ratio >= volumeRatioORPercentile and ratio != np.nan and (not math.isinf(ratio)):
+                      screenDict["volume"] = ratio
+                      return True, hasMinimumVolume
+                  screenDict["volume"] = ratio
+                  return False, hasMinimumVolume
+          
+          
+          
+          symbols = """RELIANCE TCS INFY HDFCBANK ICICIBANK SBIN ITC BHARTIARTL LT AXISBANK
+          KOTAKBANK HINDUNILVR MARUTI BAJFINANCE TITAN SUNPHARMA NTPC POWERGRID WIPRO HCLTECH
+          TATASTEEL JSWSTEEL ONGC COALINDIA BEL M&M ASIANPAINT CIPLA DRREDDY TECHM""".split()
+          
+          def evaluate(df, today):
+              d = df.dropna(subset=['Close','Volume','High']).sort_index(ascending=False)
+              d = d[~d.index.duplicated()].rename(columns={'Volume':'volume'})
+              if len(d)<22 or d.index[0].date()!=today or d.volume.iloc[0]<=0:
+                  return []
+              out=[]
+              for i in range(2):
+                  h=d.iloc[i:]
+                  save={}
+                  good,liquid=Scanner().validateVolume(h,{},save,1.5)
+                  c=float(h.Close.iloc[0])
+                  high=float(h.High.iloc[1:21].max())
+                  out.append(dict(session=str(h.index[0].date()),close=round(c,2),
+                      volume_x=save['volume'],prior_high=round(high,2),
+                      signal=bool(good and liquid and c>h.Close.iloc[1]),
+                      breakout=bool(c>high),
+                      next_close_pct=round(100*(d.Close.iloc[0]/c-1),2) if i else None))
+              return out
+          
+          def main():
+              import yfinance as yf
+              now=dt.datetime.now(ZoneInfo('Asia/Kolkata'))
+              today=now.date()
+              if now.hour<16 or now.weekday()>4:
+                  today-=dt.timedelta(days=1)
+                  while today.weekday()>4:
+                      today-=dt.timedelta(days=1)
+              tickers=[s+'.NS' for s in symbols]
+              data=yf.download(tickers,period='3mo',interval='1d',group_by='ticker',
+                               threads=3,progress=False,auto_adjust=False,multi_level_index=True)
+              rows=[]
+              missing=[]
+              for t in tickers:
+                  found=evaluate(data[t].loc[:str(today)],today) if t in data.columns.levels[0] else []
+                  if not found:
+                      missing.append(t)
+                      continue
+                  for i,r in enumerate(found):
+                      rows.append(dict(stock=t,**r,fresh=i==0 and r['signal'] and not found[1]['signal']))
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+                  print(f'# NSE trial · {today} IST\n\nCoverage {len(symbols)-len(missing)}/{len(symbols)}. Yahoo Finance daily bars. Raw closes.\n',file=f)
+                  if missing:
+                      print('Missing or stale: '+', '.join(missing)+'\n',file=f)
+                  if len(missing)>6:
+                      raise RuntimeError('Insufficient same-day coverage. Check for holiday, early run or data failure.')
+                  df=pd.DataFrame(rows).sort_values(['session','fresh','signal','volume_x'],ascending=False)
+                  df.to_csv('trial.csv',index=False)
+                  print('Positive close change and volume ≥1.5× prior seven-session mean. Breakout flags a close above the previous 20 highs. Fresh means absent last session.\n',file=f)
+                  for title,mask in [('Today',df.session==str(today)),('Previous session reconstructed with next close change (%)',df.session!=str(today))]:
+                      sub=df[mask & df.signal]
+                      print('## '+title+'\n',file=f)
+                      print(sub.to_markdown(index=False) if len(sub) else 'No matches.',file=f)
+                      print(file=f)
+                  print('## Full watchlist\n',df[df.session==str(today)].to_markdown(index=False),file=f)
+          if __name__=='__main__':
+              main()
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nse-trial-${{ github.run_id }}
+          path: trial.csv
+          retention-days: 30
+          if-no-files-found: error

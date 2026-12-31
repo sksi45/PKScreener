@@ -1,15 +1,7 @@
 name: Deploy mdBook Documentation
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'pkscreener/**/*.py'           # Any Python file change triggers generation
-      - 'docs/**/*.md'                  # Documentation changes
-      - '.github/workflows/deploy-docs.yml'
-  workflow_dispatch:                    # Manual trigger
-  schedule:
-    - cron: '0 */6 * * *'               # Run every 6 hours to ensure freshness
+  workflow_dispatch: # Manual only; automatic documentation runs disabled.
 
 permissions:
   contents: read
